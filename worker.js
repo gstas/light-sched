@@ -157,11 +157,17 @@ async function updateGitHubFile(env) {
     presetData["GPV6.1"] = preset.data["GPV6.1"];
   }
 
+  const updateTimestamp = ajax?.updateTimestamp || null;
+  const updateHouse = updateTimestamp;
+  if (updateTimestamp) {
+    updateHouse = updateHouse.trim().replace(/^(\d{1,2}:\d{2})\s+(\d{2}\.\d{2}\.\d{4})$/, "$2 $1");
+  }  
+
   // 2. Формируем итоговый JSON
   const result = {
     house: {
       data: houseData,
-      update: ajax?.updateTimestamp || null
+      update: updateHouse
     },
     fact: {
       data: filteredFactData,
