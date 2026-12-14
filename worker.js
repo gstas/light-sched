@@ -36,12 +36,12 @@ async function fetchDtekAddress(env) {
     throw new Error("Missing BROWSER binding in env");
   }
 
-  const city = env.DTEK_CITY || "м. Одеса";
+  const city = env.DTEK_CITY;
   const street = env.DTEK_STREET;
   const house = String(env.DTEK_HOUSE || "").trim();
 
   if (!street || !house) {
-    throw new Error("Missing DTEK_STREET or DTEK_HOUSE");
+    throw new Error("Missing DTEK_CITY, DTEK_STREET or DTEK_HOUSE");
   }
 
   const browser = await puppeteer.launch(env.BROWSER);
@@ -139,7 +139,7 @@ async function updateGitHubFile(env) {
   const house = String(env.DTEK_HOUSE || "").trim();
 
   const { ajax, pageFact, pagePreset } = await fetchDtekAddress(env);
-  const houseData = ajax?.data?.[house] ?? ajax;
+  const houseData = ajax?.data?.[house] || null;
 
   const fact = ajax?.fact || pageFact || null;
   const filteredFactData = {};
