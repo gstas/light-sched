@@ -2,6 +2,7 @@ name = "odessa-home-sync-bot"
 main = "worker.js"
 compatibility_date = "2026-12-13"
 compatibility_flags = ["nodejs_compat"]
+keep_vars = true
 
 [browser]
 binding = "BROWSER"
