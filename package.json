@@ -1,0 +1,14 @@
+{
+  "name": "dtek-odesa-browser-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/puppeteer": "^2.0.0",
+    "wrangler": "^4.0.0"
+  }
+}
