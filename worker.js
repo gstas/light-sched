@@ -136,21 +136,38 @@ async function fetchDtekAddress(env) {
 
 async function updateGitHubFile(env) {
   // 1. Получаем данные по адресу через Browser Rendering
-  const city = env.DTEK_CITY || "м. Одеса";
-  const street = env.DTEK_STREET;
   const house = String(env.DTEK_HOUSE || "").trim();
 
   const { ajax, pageFact, pagePreset } = await fetchDtekAddress(env);
   const houseData = ajax?.data?.[house] ?? ajax;
 
+  const fact = ajax?.fact || pageFact || null;
+  const filteredFactData = {};
+  if (fact && fact.data) {
+    for (const [key, val] of Object.entries(fact.data)) {
+      if (val && val["GPV6.1"]) {
+        filteredFactData[key] = { "GPV6.1": val["GPV6.1"] };
+      }
+    }
+  }
+
+  const preset = ajax?.preset || pagePreset || null;
+  const presetData = {};
+  if (preset && preset.data && preset.data["GPV6.1"]) {
+    presetData["GPV6.1"] = preset.data["GPV6.1"];
+  }
+
   // 2. Формируем итоговый JSON
   const result = {
-    city,
-    street,
-    house,
-    data: houseData,
-    fact: ajax?.fact || pageFact || null,
-    preset: ajax?.preset || pagePreset || null
+    house: {
+      data: houseData,
+      update: ajax?.updateTimestamp || null
+    },
+    fact: {
+      data: filteredFactData,
+      update: fact?.update || null
+    },
+    preset: presetData
   };
 
   const fileContent = JSON.stringify(result);
