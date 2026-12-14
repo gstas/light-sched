@@ -10,13 +10,23 @@ export default {
   },
 
   async fetch(request, env, ctx) {
-    // Ручной запуск через браузер
+    const url = new URL(request.url);
+    if (url.pathname !== "/") {
+      return new Response("Not found", { status: 404 });
+    }
+
     try {
       const resultMsg = await updateGitHubFile(env);
-      return new Response(resultMsg, { status: 200 });
+      return new Response(resultMsg, {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8" }
+      });
     } catch (err) {
       console.error(`Fetch Error: ${err.message}`);
-      return new Response(`Error: ${err.message}`, { status: 500 });
+      return new Response(`Error: ${err.message}`, {
+        status: 500,
+        headers: { "Content-Type": "text/plain; charset=utf-8" }
+      });
     }
   }
 };
@@ -46,25 +56,25 @@ async function fetchDtekAddress(env) {
       timeout: 30000
     });
 
-    await new Promise(resolve => setTimeout(resolve, 2500));
+    // Ждём появления csrf-token в DOM (до 10 секунд)
+    await page.waitForSelector('meta[name="csrf-token"]', { timeout: 10000 }).catch(() => {});
 
     const ajaxPayload = await page.evaluate(
       async ({ cityVal, streetVal, houseVal }) => {
-        const html = document.documentElement ? document.documentElement.outerHTML : "";
-        const bodyText = document.body ? document.body.innerText : "";
+        const bodyText = document.body ? document.body.innerText.trim() : "";
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
 
-        if (html.includes("_Incapsula_Resource") || bodyText.includes("Incapsula incident ID")) {
+        if (bodyText.includes("Incapsula incident ID") || bodyText.includes("Request unsuccessful")) {
           return {
             ok: false,
-            error: `Blocked by Incapsula even in Browser Rendering. Title: "${document.title}"`
+            error: `Blocked by Incapsula. Title: "${document.title}"`
           };
         }
 
-        const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
         if (!csrf) {
           return {
             ok: false,
-            error: `CSRF token not found (title: "${document.title}")`
+            error: `CSRF token not found. Title: "${document.title}", snippet: ${bodyText.slice(0, 200)}`
           };
         }
 
@@ -144,7 +154,7 @@ async function updateGitHubFile(env) {
   };
 
   const fileContent = JSON.stringify(result);
-  const encodedContent = btoa(unescape(encodeURIComponent(fileContent)));
+  const encodedContent = encodeBase64Utf8(fileContent);
 
   const owner = env.REPO_OWNER;
   const repo = env.REPO_NAME;
@@ -166,11 +176,12 @@ async function updateGitHubFile(env) {
   if (getRes.ok) {
     const fileData = await getRes.json();
     sha = fileData.sha;
-    try {
-      currentContent = decodeURIComponent(escape(atob(fileData.content.replace(/\n/g, ""))));
-    } catch (e) {
-      currentContent = atob(fileData.content.replace(/\n/g, ""));
+    if (fileData.content) {
+      currentContent = decodeBase64Utf8(fileData.content.replace(/\n/g, ""));
     }
+  } else if (getRes.status !== 404) {
+    const errText = await getRes.text();
+    throw new Error(`GitHub GET error (${getRes.status}): ${errText}`);
   }
 
   // Если данные не изменились — выходим без отправки коммита
@@ -203,6 +214,4 @@ async function updateGitHubFile(env) {
   }
 
   const successMsg = `Success: ${path} updated with update time: ${updateTime}`;
-  console.log(successMsg);
-  return successMsg;
-}
+  console.
