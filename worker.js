@@ -168,12 +168,12 @@ async function updateGitHubFile(env) {
     house: {
       data: houseData,
       update: updateHouse
-    },
+    }/*,
     fact: {
       data: filteredFactData,
       update: fact?.update || null
     },
-    preset: presetData
+    preset: presetData*/
   };
 
   const fileContent = JSON.stringify(result);
