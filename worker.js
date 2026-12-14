@@ -209,7 +209,8 @@ async function updateGitHubFile(env) {
   }
 
   // 4. Формируем сообщение коммита с датой из house.update
-  const updateTime = result.house?.update || "unknown";
+  const updateRaw = result.house?.update || "unknown";
+  const updateTime = updateRaw.trim().replace(/^(\d{1,2}:\d{2})\s+(\d{2}\.\d{2}\.\d{4})$/, "$2 $1");
   const commitMessage = `update house (${updateTime})`;
 
   const body = {
