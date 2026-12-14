@@ -53,11 +53,11 @@ async function fetchDtekAddress(env) {
 
     await page.goto("https://www.dtek-oem.com.ua/ua/shutdowns", {
       waitUntil: "domcontentloaded",
-      timeout: 30000
+      timeout: 60000
     });
 
     // Ждём появления csrf-token в DOM (до 10 секунд)
-    await page.waitForSelector('meta[name="csrf-token"]', { timeout: 10000 }).catch(() => {});
+    await page.waitForSelector('meta[name="csrf-token"]', { timeout: 15000 }).catch(() => {});
 
     const ajaxPayload = await page.evaluate(
       async ({ cityVal, streetVal, houseVal }) => {
