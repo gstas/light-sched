@@ -158,7 +158,7 @@ async function updateGitHubFile(env) {
   }
 
   const updateTimestamp = ajax?.updateTimestamp || null;
-  const updateHouse = updateTimestamp;
+  let updateHouse = updateTimestamp;
   if (updateTimestamp) {
     updateHouse = updateHouse.trim().replace(/^(\d{1,2}:\d{2})\s+(\d{2}\.\d{2}\.\d{4})$/, "$2 $1");
   }  
