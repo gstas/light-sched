@@ -40,7 +40,7 @@ async function fetchDtekAddress(env) {
   const street = env.DTEK_STREET;
   const house = String(env.DTEK_HOUSE || "").trim();
 
-  if (!street || !house) {
+  if (!city || !street || !house) {
     throw new Error("Missing DTEK_CITY, DTEK_STREET or DTEK_HOUSE");
   }
 
@@ -56,7 +56,7 @@ async function fetchDtekAddress(env) {
       timeout: 60000
     });
 
-    // Ждём появления csrf-token в DOM (до 10 секунд)
+    // Ждём появления csrf-token в DOM (до 15 секунд)
     await page.waitForSelector('meta[name="csrf-token"]', { timeout: 15000 }).catch(() => {});
 
     const ajaxPayload = await page.evaluate(
@@ -161,7 +161,7 @@ async function updateGitHubFile(env) {
   let updateHouse = updateTimestamp;
   if (updateTimestamp) {
     updateHouse = updateHouse.trim().replace(/^(\d{1,2}:\d{2})\s+(\d{2}\.\d{2}\.\d{4})$/, "$2 $1");
-  }  
+  }
 
   // 2. Формируем итоговый JSON
   const result = {
@@ -214,9 +214,9 @@ async function updateGitHubFile(env) {
     return logMsg;
   }
 
-  // 4. Формируем сообщение коммита с датой из fact.update
-  const updateTime = result.fact?.update || "unknown";
-  const commitMessage = `update 6.1 (${updateTime})`;
+  // 4. Формируем сообщение коммита с датой из house.update
+  const updateTime = result.house?.update || "unknown";
+  const commitMessage = `update house (${updateTime})`;
 
   const body = {
     message: commitMessage,
