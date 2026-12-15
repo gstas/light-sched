@@ -1,9 +1,11 @@
 import puppeteer from "@cloudflare/puppeteer";
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(
-      updateGitHubFile(env).catch(err => {
+      updateGitHubFile(env).catch((err) => {
         console.error(`Cron Error: ${err.message}`);
       })
     );
@@ -31,6 +33,23 @@ export default {
   }
 };
 
+async function launchBrowserWithRetry(env, maxAttempts = 2, retryDelayMs = 22000) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await puppeteer.launch(env.BROWSER);
+    } catch (err) {
+      const msg = String(err?.message || err);
+      const isRateLimit = msg.includes("429") || msg.toLowerCase().includes("rate limit");
+      if (isRateLimit && attempt < maxAttempts) {
+        console.warn(`Browser launch 429 on attempt ${attempt}, retrying in ${retryDelayMs}ms...`);
+        await sleep(retryDelayMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 async function fetchDtekAddress(env) {
   if (!env.BROWSER) {
     throw new Error("Missing BROWSER binding in env");
@@ -44,16 +63,26 @@ async function fetchDtekAddress(env) {
     throw new Error("Missing DTEK_CITY, DTEK_STREET or DTEK_HOUSE");
   }
 
-  const browser = await puppeteer.launch(env.BROWSER);
+  const browser = await launchBrowserWithRetry(env);
   try {
     const page = await browser.newPage();
     await page.setUserAgent(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     );
 
+    // Блокируем тяжёлую статику, чтобы ускорить загрузку и сэкономить браузерное время
+    await page.setRequestInterception(true);
+    page.on("request", (req) => {
+      if (["image", "stylesheet", "font", "media"].includes(req.resourceType())) {
+        req.abort();
+      } else {
+        req.continue();
+      }
+    });
+
     await page.goto("https://www.dtek-oem.com.ua/ua/shutdowns", {
       waitUntil: "domcontentloaded",
-      timeout: 60000
+      timeout: 30000
     });
 
     // Ждём появления csrf-token в DOM (до 15 секунд)
@@ -155,19 +184,14 @@ async function updateGitHubFile(env) {
   const presetData = {};
   if (preset && preset.data && preset.data["GPV6.1"]) {
     presetData["GPV6.1"] = preset.data["GPV6.1"];
-  } 
+  }
 
   // 2. Формируем итоговый JSON
   const result = {
     house: {
       data: houseData,
       update: ajax?.updateTimestamp || null
-    }/*,
-    fact: {
-      data: filteredFactData,
-      update: fact?.update || null
-    },
-    preset: presetData*/
+    }
   };
 
   const fileContent = JSON.stringify(result);
