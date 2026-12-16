@@ -11,3 +11,7 @@ binding = "BROWSER"
 enabled = true
 invocation_logs = true
 persist = true
+
+[[kv_namespaces]]
+binding = "DTEK_CACHE"
+id = "a2f584a36c6b4c86b9d6a3e2cd468351"
