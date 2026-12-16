@@ -1,12 +1,18 @@
 import puppeteer from "@cloudflare/puppeteer";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const DTEK_URL = "https://www.dtek-oem.com.ua/ua/shutdowns";
+const AJAX_URL = "https://www.dtek-oem.com.ua/ua/ajax";
+const CACHE_KEY = "dtek_session_v1";
+const CACHE_TTL_SEC = 1200; // 20 минут
 
 export default {
   async scheduled(event, env, ctx) {
+    // Раз в 15 минут принудительно обновляем куки/токен через браузер
+    const forceBrowser = event.cron === "*/15 * * * *";
     ctx.waitUntil(
-      updateGitHubFile(env).catch((err) => {
-        console.error(`Cron Error: ${err.message}`);
+      updateGitHubFile(env, { forceBrowser }).catch((err) => {
+        console.error(`Cron Error (${event.cron}): ${err.message}`);
       })
     );
   },
@@ -17,8 +23,10 @@ export default {
       return new Response("Not found", { status: 404 });
     }
 
+    const forceBrowser = url.searchParams.get("refresh") === "1";
+
     try {
-      const resultMsg = await updateGitHubFile(env);
+      const resultMsg = await updateGitHubFile(env, { forceBrowser });
       return new Response(resultMsg, {
         status: 200,
         headers: { "Content-Type": "text/plain; charset=utf-8" }
@@ -50,25 +58,17 @@ async function launchBrowserWithRetry(env, maxAttempts = 2, retryDelayMs = 22000
   }
 }
 
-async function fetchDtekAddress(env) {
+async function getSessionViaBrowser(env, city, street, house) {
   if (!env.BROWSER) {
     throw new Error("Missing BROWSER binding in env");
-  }
-
-  const city = env.DTEK_CITY;
-  const street = env.DTEK_STREET;
-  const house = String(env.DTEK_HOUSE || "").trim();
-
-  if (!city || !street || !house) {
-    throw new Error("Missing DTEK_CITY, DTEK_STREET or DTEK_HOUSE");
   }
 
   const browser = await launchBrowserWithRetry(env);
   try {
     const page = await browser.newPage();
-    await page.setUserAgent(
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    );
+    const userAgent =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    await page.setUserAgent(userAgent);
 
     // Блокируем тяжёлую статику, чтобы ускорить загрузку и сэкономить браузерное время
     await page.setRequestInterception(true);
@@ -80,7 +80,7 @@ async function fetchDtekAddress(env) {
       }
     });
 
-    await page.goto("https://www.dtek-oem.com.ua/ua/shutdowns", {
+    await page.goto(DTEK_URL, {
       waitUntil: "domcontentloaded",
       timeout: 30000
     });
@@ -88,29 +88,33 @@ async function fetchDtekAddress(env) {
     // Ждём появления csrf-token в DOM (до 15 секунд)
     await page.waitForSelector('meta[name="csrf-token"]', { timeout: 15000 }).catch(() => {});
 
+    const pageInfo = await page.evaluate(() => {
+      const bodyText = document.body ? document.body.innerText.trim() : "";
+      const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+      const winFact = window.DisconSchedule?.fact ?? null;
+      const winPreset = window.DisconSchedule?.preset ?? null;
+      return { bodyText, csrf, winFact, winPreset, title: document.title };
+    });
+
+    if (
+      pageInfo.bodyText.includes("Incapsula incident ID") ||
+      pageInfo.bodyText.includes("Request unsuccessful")
+    ) {
+      throw new Error(`Blocked by Incapsula. Title: "${pageInfo.title}"`);
+    }
+
+    if (!pageInfo.csrf) {
+      throw new Error(
+        `CSRF token not found. Title: "${pageInfo.title}", snippet: ${pageInfo.bodyText.slice(0, 200)}`
+      );
+    }
+
+    // Собираем все куки сессии (включая HttpOnly от Incapsula)
+    const cookies = await page.cookies();
+    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+
     const ajaxPayload = await page.evaluate(
-      async ({ cityVal, streetVal, houseVal }) => {
-        const bodyText = document.body ? document.body.innerText.trim() : "";
-        const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
-
-        if (bodyText.includes("Incapsula incident ID") || bodyText.includes("Request unsuccessful")) {
-          return {
-            ok: false,
-            error: `Blocked by Incapsula. Title: "${document.title}"`
-          };
-        }
-
-        if (!csrf) {
-          return {
-            ok: false,
-            error: `CSRF token not found. Title: "${document.title}", snippet: ${bodyText.slice(0, 200)}`
-          };
-        }
-
-        const winFact = window.DisconSchedule?.fact ?? null;
-        const winPreset = window.DisconSchedule?.preset ?? null;
-        const updateFactVal = winFact?.update || new Date().toLocaleDateString("uk-UA");
-
+      async ({ cityVal, streetVal, houseVal, csrfToken, updateFactDefault }) => {
         const formData = new URLSearchParams({
           method: "getHomeNum",
           "data[0][name]": "city",
@@ -120,7 +124,7 @@ async function fetchDtekAddress(env) {
           "data[2][name]": "house_num",
           "data[2][value]": houseVal,
           "data[3][name]": "updateFact",
-          "data[3][value]": updateFactVal
+          "data[3][value]": updateFactDefault
         });
 
         const res = await fetch("/ua/ajax", {
@@ -129,7 +133,7 @@ async function fetchDtekAddress(env) {
             "Accept": "application/json, text/javascript, */*; q=0.01",
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
             "X-Requested-With": "XMLHttpRequest",
-            "X-CSRF-Token": csrf
+            "X-CSRF-Token": csrfToken
           },
           body: formData.toString()
         });
@@ -142,32 +146,127 @@ async function fetchDtekAddress(env) {
         try {
           return {
             ok: true,
-            ajax: JSON.parse(raw),
-            pageFact: winFact,
-            pagePreset: winPreset
+            ajax: JSON.parse(raw)
           };
         } catch {
           return { ok: false, error: `DTEK ajax returned non-JSON: ${raw.slice(0, 200)}` };
         }
       },
-      { cityVal: city, streetVal: street, houseVal: house }
+      {
+        cityVal: city,
+        streetVal: street,
+        houseVal: house,
+        csrfToken: pageInfo.csrf,
+        updateFactDefault: pageInfo.winFact?.update || new Date().toLocaleDateString("uk-UA")
+      }
     );
 
     if (!ajaxPayload.ok) {
       throw new Error(ajaxPayload.error);
     }
 
-    return ajaxPayload;
+    // Сохраняем токен и куки в KV на 20 минут для промежуточных быстрых опросов
+    if (env.DTEK_CACHE) {
+      const session = {
+        csrf: pageInfo.csrf,
+        cookie: cookieHeader,
+        userAgent,
+        updateFact: pageInfo.winFact?.update || null,
+        savedAt: Date.now()
+      };
+      await env.DTEK_CACHE.put(CACHE_KEY, JSON.stringify(session), {
+        expirationTtl: CACHE_TTL_SEC
+      });
+    }
+
+    return {
+      ajax: ajaxPayload.ajax,
+      pageFact: pageInfo.winFact,
+      pagePreset: pageInfo.winPreset,
+      fromBrowser: true
+    };
   } finally {
     await browser.close();
   }
 }
 
-async function updateGitHubFile(env) {
-  // 1. Получаем данные по адресу через Browser Rendering
+async function queryAjaxDirect(session, city, street, house) {
+  const updateFactVal = session.updateFact || new Date().toLocaleDateString("uk-UA");
+
+  const formData = new URLSearchParams({
+    method: "getHomeNum",
+    "data[0][name]": "city",
+    "data[0][value]": city,
+    "data[1][name]": "street",
+    "data[1][value]": street,
+    "data[2][name]": "house_num",
+    "data[2][value]": house,
+    "data[3][name]": "updateFact",
+    "data[3][value]": updateFactVal
+  });
+
+  const res = await fetch(AJAX_URL, {
+    method: "POST",
+    headers: {
+      "Accept": "application/json, text/javascript, */*; q=0.01",
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "X-Requested-With": "XMLHttpRequest",
+      "X-CSRF-Token": session.csrf,
+      "Cookie": session.cookie,
+      "Referer": DTEK_URL,
+      "Origin": "https://www.dtek-oem.com.ua",
+      "User-Agent": session.userAgent
+    },
+    body: formData.toString()
+  });
+
+  const raw = await res.text();
+  if (!res.ok) {
+    throw new Error(`Direct ajax HTTP ${res.status}: ${raw.slice(0, 200)}`);
+  }
+
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`Direct ajax returned non-JSON: ${raw.slice(0, 200)}`);
+  }
+}
+
+async function fetchDtekAddress(env, { forceBrowser = false } = {}) {
+  const city = env.DTEK_CITY;
+  const street = env.DTEK_STREET;
   const house = String(env.DTEK_HOUSE || "").trim();
 
-  const { ajax, pageFact, pagePreset } = await fetchDtekAddress(env);
+  if (!city || !street || !house) {
+    throw new Error("Missing DTEK_CITY, DTEK_STREET or DTEK_HOUSE");
+  }
+
+  // Пытаемся сделать лёгкий прямой AJAX-запрос по сохранённым кукам из KV
+  if (!forceBrowser && env.DTEK_CACHE) {
+    const cachedRaw = await env.DTEK_CACHE.get(CACHE_KEY);
+    if (cachedRaw) {
+      try {
+        const session = JSON.parse(cachedRaw);
+        if (session?.csrf && session?.cookie) {
+          const ajax = await queryAjaxDirect(session, city, street, house);
+          return { ajax, pageFact: null, pagePreset: null, fromBrowser: false };
+        }
+      } catch (err) {
+        console.warn(`Direct AJAX failed (${err.message}), falling back to browser...`);
+      }
+    }
+  }
+
+  return getSessionViaBrowser(env, city, street, house);
+}
+
+async function updateGitHubFile(env, { forceBrowser = false } = {}) {
+  // 1. Получаем данные по адресу (из кэша KV или через Browser Rendering)
+  const house = String(env.DTEK_HOUSE || "").trim();
+
+  const { ajax, pageFact, pagePreset, fromBrowser } = await fetchDtekAddress(env, {
+    forceBrowser
+  });
   const houseData = ajax?.data?.[house] || null;
 
   const fact = ajax?.fact || pageFact || null;
@@ -212,7 +311,9 @@ async function updateGitHubFile(env) {
   // 3. Получаем текущий файл из репозитория и его SHA
   let sha = null;
   let currentContent = null;
-  const getRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=main`, { headers });
+  const getRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=main`, {
+    headers
+  });
 
   if (getRes.ok) {
     const fileData = await getRes.json();
@@ -227,7 +328,7 @@ async function updateGitHubFile(env) {
 
   // Если данные не изменились — выходим без отправки коммита
   if (currentContent === fileContent) {
-    const logMsg = "No changes detected. Skipping commit.";
+    const logMsg = `No changes detected (${fromBrowser ? "browser" : "direct-ajax"}). Skipping commit.`;
     console.log(logMsg);
     return logMsg;
   }
@@ -255,7 +356,7 @@ async function updateGitHubFile(env) {
     throw new Error(`GitHub API error (${putRes.status}): ${errText}`);
   }
 
-  const successMsg = `Success: ${path} updated with update time: ${updateTime}`;
+  const successMsg = `Success (${fromBrowser ? "browser" : "direct-ajax"}): ${path} updated with update time: ${updateTime}`;
   console.log(successMsg);
   return successMsg;
 }
