@@ -5,6 +5,8 @@ const DTEK_URL = "https://www.dtek-oem.com.ua/ua/shutdowns";
 const AJAX_URL = "https://www.dtek-oem.com.ua/ua/ajax";
 const CACHE_KEY = "dtek_session_v1";
 const CACHE_TTL_SEC = 1200; // 20 минут
+const FALLBACK_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 export default {
   async scheduled(event, env, ctx) {
@@ -73,17 +75,17 @@ async function getSessionViaBrowser(env, city, street, house) {
   const browser = await launchBrowserWithRetry(env);
   try {
     const page = await browser.newPage();
-    const userAgent =
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    const browserUa = await browser.userAgent().catch(() => "");
+    const userAgent = browserUa || FALLBACK_USER_AGENT;
     await page.setUserAgent(userAgent);
 
     // Блокируем тяжёлую статику, чтобы ускорить загрузку и сэкономить браузерное время
     await page.setRequestInterception(true);
     page.on("request", (req) => {
       if (["image", "stylesheet", "font", "media"].includes(req.resourceType())) {
-        req.abort();
+        req.abort().catch(() => {});
       } else {
-        req.continue();
+        req.continue().catch(() => {});
       }
     });
 
@@ -116,9 +118,12 @@ async function getSessionViaBrowser(env, city, street, house) {
       );
     }
 
-    // Собираем все куки сессии (включая HttpOnly от Incapsula)
+    // Собираем куки домена ДТЭК (включая HttpOnly от Incapsula)
     const cookies = await page.cookies();
-    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    const cookieHeader = cookies
+      .filter((c) => !c.domain || c.domain.includes("dtek-oem.com.ua"))
+      .map((c) => `${c.name}=${c.value}`)
+      .join("; ");
 
     const ajaxPayload = await page.evaluate(
       async ({ cityVal, streetVal, houseVal, csrfToken, updateFactDefault }) => {
@@ -178,7 +183,7 @@ async function getSessionViaBrowser(env, city, street, house) {
         csrf: pageInfo.csrf,
         cookie: cookieHeader,
         userAgent,
-        updateFact: pageInfo.winFact?.update || null,
+        updateFact: pageInfo.winFact?.update || ajaxPayload.ajax?.updateTimestamp || null,
         savedAt: Date.now()
       };
       await env.DTEK_CACHE.put(CACHE_KEY, JSON.stringify(session), {
@@ -193,7 +198,7 @@ async function getSessionViaBrowser(env, city, street, house) {
       fromBrowser: true
     };
   } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
   }
 }
 
@@ -216,13 +221,14 @@ async function queryAjaxDirect(session, city, street, house) {
     method: "POST",
     headers: {
       "Accept": "application/json, text/javascript, */*; q=0.01",
+      "Accept-Language": "uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7",
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
       "X-Requested-With": "XMLHttpRequest",
       "X-CSRF-Token": session.csrf,
       "Cookie": session.cookie,
       "Referer": DTEK_URL,
       "Origin": "https://www.dtek-oem.com.ua",
-      "User-Agent": session.userAgent
+      "User-Agent": session.userAgent || FALLBACK_USER_AGENT
     },
     body: formData.toString()
   });
@@ -275,33 +281,28 @@ async function fetchDtekAddress(env, { forceBrowser = false, allowBrowser = true
 }
 
 async function updateGitHubFile(env, { forceBrowser = false, allowBrowser = true } = {}) {
+  const owner = env.REPO_OWNER;
+  const repo = env.REPO_NAME;
+  const path = "odesa61h13.json";
+  const token = env.GITHUB_TOKEN;
+
+  if (!owner || !repo || !token) {
+    throw new Error("Missing REPO_OWNER, REPO_NAME or GITHUB_TOKEN");
+  }
+
   // 1. Получаем данные по адресу (из кэша KV или через Browser Rendering)
   const house = String(env.DTEK_HOUSE || "").trim();
 
   const dtekRes = await fetchDtekAddress(env, { forceBrowser, allowBrowser });
   if (dtekRes.skipped) {
-    console.log(`Skipped: ${dtekRes.reason}`);
+    if (!dtekRes.reason.includes("Direct ajax HTTP 403")) {
+      console.warn(`Skipped: ${dtekRes.reason}`);
+    }
     return `Skipped: ${dtekRes.reason}`;
   }
 
-  const { ajax, pageFact, pagePreset, fromBrowser } = dtekRes;
+  const { ajax, fromBrowser } = dtekRes;
   const houseData = ajax?.data?.[house] || null;
-
-  const fact = ajax?.fact || pageFact || null;
-  const filteredFactData = {};
-  if (fact && fact.data) {
-    for (const [key, val] of Object.entries(fact.data)) {
-      if (val && val["GPV6.1"]) {
-        filteredFactData[key] = { "GPV6.1": val["GPV6.1"] };
-      }
-    }
-  }
-
-  const preset = ajax?.preset || pagePreset || null;
-  const presetData = {};
-  if (preset && preset.data && preset.data["GPV6.1"]) {
-    presetData["GPV6.1"] = preset.data["GPV6.1"];
-  }
 
   // 2. Формируем итоговый JSON
   const result = {
@@ -313,11 +314,6 @@ async function updateGitHubFile(env, { forceBrowser = false, allowBrowser = true
 
   const fileContent = JSON.stringify(result);
   const encodedContent = encodeBase64Utf8(fileContent);
-
-  const owner = env.REPO_OWNER;
-  const repo = env.REPO_NAME;
-  const path = "odesa61h13.json";
-  const token = env.GITHUB_TOKEN;
 
   const headers = {
     "Authorization": `Bearer ${token}`,
