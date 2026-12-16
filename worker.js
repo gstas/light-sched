@@ -4,7 +4,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const DTEK_URL = "https://www.dtek-oem.com.ua/ua/shutdowns";
 const AJAX_URL = "https://www.dtek-oem.com.ua/ua/ajax";
 const CACHE_KEY = "dtek_session_v1";
-const CACHE_TTL_SEC = 1200; // 20 минут
+const CACHE_TTL_SEC = 3600; // 60 минут
 const FALLBACK_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
