@@ -8,10 +8,14 @@ const CACHE_TTL_SEC = 1200; // 20 минут
 
 export default {
   async scheduled(event, env, ctx) {
-    // Раз в 15 минут принудительно обновляем куки/токен через браузер
-    const forceBrowser = event.cron === "*/15 * * * *";
+    // Открывать браузер разрешено ТОЛЬКО по 15-минутному расписанию
+    const isBrowserCron = event.cron === "*/15 * * * *";
+
     ctx.waitUntil(
-      updateGitHubFile(env, { forceBrowser }).catch((err) => {
+      updateGitHubFile(env, {
+        forceBrowser: isBrowserCron,
+        allowBrowser: isBrowserCron
+      }).catch((err) => {
         console.error(`Cron Error (${event.cron}): ${err.message}`);
       })
     );
@@ -26,7 +30,10 @@ export default {
     const forceBrowser = url.searchParams.get("refresh") === "1";
 
     try {
-      const resultMsg = await updateGitHubFile(env, { forceBrowser });
+      const resultMsg = await updateGitHubFile(env, {
+        forceBrowser,
+        allowBrowser: true
+      });
       return new Response(resultMsg, {
         status: 200,
         headers: { "Content-Type": "text/plain; charset=utf-8" }
@@ -232,7 +239,7 @@ async function queryAjaxDirect(session, city, street, house) {
   }
 }
 
-async function fetchDtekAddress(env, { forceBrowser = false } = {}) {
+async function fetchDtekAddress(env, { forceBrowser = false, allowBrowser = true } = {}) {
   const city = env.DTEK_CITY;
   const street = env.DTEK_STREET;
   const house = String(env.DTEK_HOUSE || "").trim();
@@ -252,21 +259,32 @@ async function fetchDtekAddress(env, { forceBrowser = false } = {}) {
           return { ajax, pageFact: null, pagePreset: null, fromBrowser: false };
         }
       } catch (err) {
+        if (!allowBrowser) {
+          return { skipped: true, reason: `Direct AJAX failed (${err.message}); browser disabled for this run` };
+        }
         console.warn(`Direct AJAX failed (${err.message}), falling back to browser...`);
       }
     }
   }
 
+  if (!allowBrowser) {
+    return { skipped: true, reason: "No valid KV session; browser disabled for this run" };
+  }
+
   return getSessionViaBrowser(env, city, street, house);
 }
 
-async function updateGitHubFile(env, { forceBrowser = false } = {}) {
+async function updateGitHubFile(env, { forceBrowser = false, allowBrowser = true } = {}) {
   // 1. Получаем данные по адресу (из кэша KV или через Browser Rendering)
   const house = String(env.DTEK_HOUSE || "").trim();
 
-  const { ajax, pageFact, pagePreset, fromBrowser } = await fetchDtekAddress(env, {
-    forceBrowser
-  });
+  const dtekRes = await fetchDtekAddress(env, { forceBrowser, allowBrowser });
+  if (dtekRes.skipped) {
+    console.log(`Skipped: ${dtekRes.reason}`);
+    return `Skipped: ${dtekRes.reason}`;
+  }
+
+  const { ajax, pageFact, pagePreset, fromBrowser } = dtekRes;
   const houseData = ajax?.data?.[house] || null;
 
   const fact = ajax?.fact || pageFact || null;
