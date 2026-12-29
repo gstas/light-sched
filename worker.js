@@ -113,7 +113,6 @@ async function getSessionViaBrowser(env, city, street, house) {
     }
 
     if (!pageInfo.csrf) {
-console.log(pageInfo.bodyText);
       throw new Error(
         `CSRF token not found. Title: "${pageInfo.title}", snippet: ${pageInfo.bodyText.slice(0, 200)}`
       );
