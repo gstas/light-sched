@@ -11,7 +11,7 @@ const FALLBACK_USER_AGENT =
 export default {
   async scheduled(event, env, ctx) {
     // Открывать браузер разрешено ТОЛЬКО по 15-минутному расписанию
-    const isBrowserCron = event.cron === "*/15 * * * *";
+    const isBrowserCron = event.cron === "*/30 * * * *";
 
     ctx.waitUntil(
       updateGitHubFile(env, {
@@ -34,7 +34,7 @@ export default {
     try {
       const resultMsg = await updateGitHubFile(env, {
         forceBrowser,
-        allowBrowser: true
+        allowBrowser: forceBrowser
       });
       return new Response(resultMsg, {
         status: 200,
