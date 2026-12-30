@@ -10,7 +10,7 @@ const FALLBACK_USER_AGENT =
 
 export default {
   async scheduled(event, env, ctx) {
-    // Открывать браузер разрешено ТОЛЬКО по 15-минутному расписанию
+    // Открывать браузер разрешено ТОЛЬКО по 30-минутному расписанию
     const isBrowserCron = event.cron === "*/30 * * * *";
 
     ctx.waitUntil(
@@ -89,10 +89,11 @@ async function getSessionViaBrowser(env, city, street, house) {
       }
     });
 
-    await page.goto(DTEK_URL, {
+    const response = await page.goto(DTEK_URL, {
       waitUntil: "domcontentloaded",
       timeout: 30000
     });
+    const navStatus = response ? response.status() : null;
 
     // Ждём появления csrf-token в DOM (до 15 секунд)
     await page.waitForSelector('meta[name="csrf-token"]', { timeout: 15000 }).catch(() => {});
@@ -100,21 +101,34 @@ async function getSessionViaBrowser(env, city, street, house) {
     const pageInfo = await page.evaluate(() => {
       const bodyText = document.body ? document.body.innerText.trim() : "";
       const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+      const htmlLen = document.documentElement ? document.documentElement.outerHTML.length : 0;
       const winFact = window.DisconSchedule?.fact ?? null;
       const winPreset = window.DisconSchedule?.preset ?? null;
-      return { bodyText, csrf, winFact, winPreset, title: document.title };
+      return {
+        url: location.href,
+        bodyText,
+        csrf,
+        htmlLen,
+        winFact,
+        winPreset,
+        title: document.title
+      };
     });
+
+    console.log(
+      `Browser diag: status=${navStatus} url=${pageInfo.url} title=${JSON.stringify(pageInfo.title)} htmlLen=${pageInfo.htmlLen} hasCsrf=${Boolean(pageInfo.csrf)} fact=${pageInfo.winFact?.update ?? null}`
+    );
 
     if (
       pageInfo.bodyText.includes("Incapsula incident ID") ||
       pageInfo.bodyText.includes("Request unsuccessful")
     ) {
-      throw new Error(`Blocked by Incapsula. Title: "${pageInfo.title}"`);
+      throw new Error(`Blocked by Incapsula. URL: ${pageInfo.url}, Title: "${pageInfo.title}"`);
     }
 
     if (!pageInfo.csrf) {
       throw new Error(
-        `CSRF token not found. Title: "${pageInfo.title}", snippet: ${pageInfo.bodyText.slice(0, 200)}`
+        `CSRF token not found. URL: ${pageInfo.url}, Title: "${pageInfo.title}", htmlLen=${pageInfo.htmlLen}, snippet: ${pageInfo.bodyText.slice(0, 200)}`
       );
     }
 
@@ -177,7 +191,7 @@ async function getSessionViaBrowser(env, city, street, house) {
       throw new Error(ajaxPayload.error);
     }
 
-    // Сохраняем токен и куки в KV на 20 минут для промежуточных быстрых опросов
+    // Сохраняем токен и куки в KV на 60 минут для промежуточных быстрых опросов
     if (env.DTEK_CACHE) {
       const session = {
         csrf: pageInfo.csrf,
@@ -204,6 +218,7 @@ async function getSessionViaBrowser(env, city, street, house) {
 
 async function queryAjaxDirect(session, city, street, house) {
   const updateFactVal = session.updateFact || new Date().toLocaleDateString("uk-UA");
+  const ageMin = session.savedAt ? ((Date.now() - session.savedAt) / 60000).toFixed(1) : "n/a";
 
   const formData = new URLSearchParams({
     method: "getHomeNum",
@@ -235,13 +250,16 @@ async function queryAjaxDirect(session, city, street, house) {
 
   const raw = await res.text();
   if (!res.ok) {
-    throw new Error(`Direct ajax HTTP ${res.status}: ${raw.slice(0, 200)}`);
+    const ct = res.headers.get("content-type") || "";
+    throw new Error(
+      `Direct ajax HTTP ${res.status} (ageMin=${ageMin}, ct=${ct}): ${raw.slice(0, 120)}`
+    );
   }
 
   try {
     return JSON.parse(raw);
   } catch {
-    throw new Error(`Direct ajax returned non-JSON: ${raw.slice(0, 200)}`);
+    throw new Error(`Direct ajax returned non-JSON (ageMin=${ageMin}): ${raw.slice(0, 120)}`);
   }
 }
 
