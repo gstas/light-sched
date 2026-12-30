@@ -79,10 +79,10 @@ async function getSessionViaBrowser(env, city, street, house) {
     const userAgent = browserUa || FALLBACK_USER_AGENT;
     await page.setUserAgent(userAgent);
 
-    // Блокируем тяжёлую статику, чтобы ускорить загрузку и сэкономить браузерное время
+    // На время диагностики не блокируем стили и скрипты, чтобы Incapsula могла доотработать
     await page.setRequestInterception(true);
     page.on("request", (req) => {
-      if (["image", "stylesheet", "font", "media"].includes(req.resourceType())) {
+      if (["image", "font", "media"].includes(req.resourceType())) {
         req.abort().catch(() => {});
       } else {
         req.continue().catch(() => {});
@@ -90,18 +90,20 @@ async function getSessionViaBrowser(env, city, street, house) {
     });
 
     const response = await page.goto(DTEK_URL, {
-      waitUntil: "domcontentloaded",
+      waitUntil: "networkidle2",
       timeout: 30000
     });
     const navStatus = response ? response.status() : null;
 
-    // Ждём появления csrf-token в DOM (до 15 секунд)
+    // Даём JS-челленджу время на перезагрузку и появление csrf-token
     await page.waitForSelector('meta[name="csrf-token"]', { timeout: 15000 }).catch(() => {});
 
     const pageInfo = await page.evaluate(() => {
       const bodyText = document.body ? document.body.innerText.trim() : "";
       const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
-      const htmlLen = document.documentElement ? document.documentElement.outerHTML.length : 0;
+      const outerHtml = document.documentElement ? document.documentElement.outerHTML : "";
+      const htmlLen = outerHtml.length;
+      const htmlSnippet = outerHtml.slice(0, 400).replace(/\s+/g, " ");
       const winFact = window.DisconSchedule?.fact ?? null;
       const winPreset = window.DisconSchedule?.preset ?? null;
       return {
@@ -109,6 +111,7 @@ async function getSessionViaBrowser(env, city, street, house) {
         bodyText,
         csrf,
         htmlLen,
+        htmlSnippet,
         winFact,
         winPreset,
         title: document.title
@@ -121,14 +124,17 @@ async function getSessionViaBrowser(env, city, street, house) {
 
     if (
       pageInfo.bodyText.includes("Incapsula incident ID") ||
-      pageInfo.bodyText.includes("Request unsuccessful")
+      pageInfo.bodyText.includes("Request unsuccessful") ||
+      pageInfo.htmlSnippet.includes("_Incapsula_Resource")
     ) {
-      throw new Error(`Blocked by Incapsula. URL: ${pageInfo.url}, Title: "${pageInfo.title}"`);
+      throw new Error(
+        `Blocked by Incapsula. URL: ${pageInfo.url}, Title: "${pageInfo.title}", htmlLen=${pageInfo.htmlLen}, html=${pageInfo.htmlSnippet}`
+      );
     }
 
     if (!pageInfo.csrf) {
       throw new Error(
-        `CSRF token not found. URL: ${pageInfo.url}, Title: "${pageInfo.title}", htmlLen=${pageInfo.htmlLen}, snippet: ${pageInfo.bodyText.slice(0, 200)}`
+        `CSRF token not found. URL: ${pageInfo.url}, Title: "${pageInfo.title}", htmlLen=${pageInfo.htmlLen}, html=${pageInfo.htmlSnippet}`
       );
     }
 
