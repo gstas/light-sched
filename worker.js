@@ -76,19 +76,12 @@ async function getSessionViaBrowser(env, city, street, house) {
   try {
     const page = await browser.newPage();
     const browserUa = await browser.userAgent().catch(() => "");
-    const userAgent = browserUa || FALLBACK_USER_AGENT;
+    const userAgent = (browserUa || FALLBACK_USER_AGENT)
+      .replace("HeadlessChrome", "Chrome")
+      .replace("Headless", "");
     await page.setUserAgent(userAgent);
 
-    // На время диагностики не блокируем стили и скрипты, чтобы Incapsula могла доотработать
-    await page.setRequestInterception(true);
-    page.on("request", (req) => {
-      if (["image", "font", "media"].includes(req.resourceType())) {
-        req.abort().catch(() => {});
-      } else {
-        req.continue().catch(() => {});
-      }
-    });
-
+    // Тест без setRequestInterception: Incapsula может палить перехват/обрывы ресурсов
     const response = await page.goto(DTEK_URL, {
       waitUntil: "networkidle2",
       timeout: 30000
@@ -96,6 +89,7 @@ async function getSessionViaBrowser(env, city, street, house) {
     const navStatus = response ? response.status() : null;
 
     // Даём JS-челленджу время на перезагрузку и появление csrf-token
+    await sleep(6000);
     await page.waitForSelector('meta[name="csrf-token"]', { timeout: 15000 }).catch(() => {});
 
     const pageInfo = await page.evaluate(() => {
